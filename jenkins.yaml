@@ -1,0 +1,492 @@
+# Jenkins Configuration as Code (JCasC)
+# Loaded automatically at startup via CASC_JENKINS_CONFIG env var.
+# All secrets come from environment variables so this file is safe to commit.
+#
+# Required env vars:
+#   JENKINS_ADMIN_USER      — admin login name
+#   JENKINS_ADMIN_PASSWORD  — admin login password
+#   GITHUB_TOKEN            — GitHub PAT (repo + workflow scopes)
+
+jenkins:
+  systemMessage: "Shannon's CI — managed by repo-commander"
+
+  # Concurrent builds: 2 executors on the built-in node
+  numExecutors: 2
+
+  # Security
+  crumbIssuer:
+    standard:
+      excludeClientIPFromCrumb: true
+
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "${JENKINS_ADMIN_USER}"
+          password: "${JENKINS_ADMIN_PASSWORD}"
+          properties:
+            - timezone:
+                timeZoneName: "America/New_York"
+
+  authorizationStrategy:
+    globalMatrix:
+      # Use explicit USER: prefix — required by current matrix-auth plugin
+      permissions:
+        - "USER:Overall/Administer:${JENKINS_ADMIN_USER}"
+        - "USER:Overall/Read:anonymous"
+        - "USER:Job/Read:anonymous"
+        - "USER:Job/Workspace:anonymous"
+
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          # Secret Text — used by Jenkinsfile env block for GitHub API curl calls
+          - string:
+              scope: GLOBAL
+              id: "github-pat"
+              description: "GitHub PAT (Bearer token for API calls)"
+              secret: "${GITHUB_TOKEN}"
+          # Username/Password — required by the Git plugin for HTTPS clone/fetch
+          - usernamePassword:
+              scope: GLOBAL
+              id: "github-userpass"
+              description: "GitHub PAT (git HTTPS credential)"
+              username: "Shannon1980"
+              password: "${GITHUB_TOKEN}"
+
+unclassified:
+  # Global GitHub server config (used by github-branch-source plugin)
+  gitHubPluginConfig:
+    configs:
+      - name: "GitHub"
+        apiUrl: "https://api.github.com"
+        credentialsId: "github-pat"
+        manageHooks: false
+
+  # Blue Ocean pipeline URL — repo-commander reads this to link build URLs
+  location:
+    url: "${JENKINS_URL:http://localhost:8080}/"
+    adminAddress: "shannon@govorentoe.com"
+
+  # Git settings
+  gitSCM:
+    globalConfigEmail: "ci@govorentoe.com"
+    globalConfigName: "Jenkins CI"
+    createAccountBasedOnEmail: false
+
+  timestamper:
+    allPipelines: true
+
+tool:
+  git:
+    installations:
+      - name: "Default"
+        home: "git"
+
+# ── Pipeline jobs — provisioned automatically at startup via Job DSL ──────────
+# Requires: govorentoe-website Jenkinsfile merged to main (PR #88 ✓)
+# Each suite maps to an independent job so repo-commander can trigger them
+# individually with different SUITE_ID values.
+jobs:
+  - script: |
+      // govorentoe-website — unit tests (node:test built-in runner)
+      pipelineJob('govorentoe-website-unit') {
+        description('Unit tests for govorentoe-website — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'unit', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/govorentoe-website.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // govorentoe-website — dependency security audit (npm audit)
+      pipelineJob('govorentoe-website-security-deps') {
+        description('Dependency security audit for govorentoe-website — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'security-deps', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main',          'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',              'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/govorentoe-website.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // ── certly-prep ────────────────────────────────────────────────────────
+
+      // certly-prep — Vitest unit tests + Istanbul/cobertura coverage
+      pipelineJob('certly-prep-unit') {
+        description('Unit tests for certly-prep — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'unit', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/certly-prep.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // certly-prep — Playwright e2e tests
+      pipelineJob('certly-prep-e2e') {
+        description('Playwright e2e tests for certly-prep — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'e2e',  'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/certly-prep.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // certly-prep — autocannon load/performance test
+      pipelineJob('certly-prep-perf') {
+        description('Load/perf test for certly-prep — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'perf', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/certly-prep.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // certly-prep — npm audit dependency security scan
+      pipelineJob('certly-prep-security-deps') {
+        description('Dependency security audit for certly-prep — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'security-deps', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main',          'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',              'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/certly-prep.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // ── repo-commander ────────────────────────────────────────────────────────
+
+      // repo-commander — Vitest unit tests + coverage
+      pipelineJob('repo-commander-unit') {
+        description('Unit tests for repo-commander — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'unit', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/repo-commander.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // repo-commander — Playwright e2e tests
+      pipelineJob('repo-commander-e2e') {
+        description('Playwright e2e tests for repo-commander — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'e2e',  'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/repo-commander.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // repo-commander — ESLint
+      pipelineJob('repo-commander-lint') {
+        description('ESLint for repo-commander — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'lint', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/repo-commander.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // ── SignMeUp ──────────────────────────────────────────────────────────────
+
+      // SignMeUp — unit tests (framework auto-detected by Jenkinsfile)
+      pipelineJob('signmeup-unit') {
+        description('Unit tests for SignMeUp — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'unit', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/signmeup.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // SignMeUp — Playwright e2e tests
+      pipelineJob('signmeup-e2e') {
+        description('Playwright e2e tests for SignMeUp — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'e2e',  'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/signmeup.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // SignMeUp — npm audit dependency security scan
+      pipelineJob('signmeup-security-deps') {
+        description('Dependency security audit for SignMeUp — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'security-deps', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main',          'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',              'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/signmeup.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // ── Echo-AI ───────────────────────────────────────────────────────────────
+
+      // Echo-AI — pytest unit tests + optional JS tests
+      pipelineJob('echo-ai-unit') {
+        description('Unit tests for Echo-AI (Python + optional JS) — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'unit', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main', 'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',     'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/echo-ai.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }
+
+      // Echo-AI — pip-audit + npm audit security scan
+      pipelineJob('echo-ai-security-deps') {
+        description('Dependency security audit for Echo-AI — triggered by repo-commander')
+        keepDependencies(false)
+        parameters {
+          stringParam('SUITE_ID',   'security-deps', 'Suite ID dispatched by repo-commander')
+          stringParam('REF',        'main',          'Branch or tag to check out')
+          stringParam('COMMIT_SHA', '',              'Exact commit SHA for GitHub status (optional)')
+        }
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote {
+                  url('https://github.com/Shannon1980/echo-ai.git')
+                  credentials('github-userpass')
+                }
+                branches('*/main')
+                extensions { cleanBeforeCheckout() }
+              }
+            }
+            scriptPath('Jenkinsfile')
+            lightweight(true)
+          }
+        }
+        disabled(false)
+      }

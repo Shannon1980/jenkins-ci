@@ -1,0 +1,143 @@
+// Jenkinsfile — govorentoe-website
+// Node.js web app — unit + E2E (Playwright) suites.
+// Job naming convention: govorentoe-website-{suite-id}
+
+pipeline {
+  agent any
+
+  parameters {
+    string(name: 'SUITE_ID',   defaultValue: 'unit', description: 'Suite ID dispatched by repo-commander')
+    string(name: 'REF',        defaultValue: 'main', description: 'Branch or tag to checkout')
+    string(name: 'COMMIT_SHA', defaultValue: '',      description: 'Exact commit SHA (optional)')
+  }
+
+  environment {
+    GITHUB_TOKEN = credentials('github-pat')
+    CI           = 'true'
+  }
+
+  options {
+    timeout(time: 30, unit: 'MINUTES')
+    timestamps()
+    buildDiscarder(logRotator(numToKeepStr: '50'))
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        git url: 'https://github.com/Shannon1980/govorentoe-website.git',
+            credentialsId: 'github-pat',
+            branch: params.REF
+      }
+    }
+
+    stage('Detect setup') {
+      steps {
+        script {
+          env.PKG_MANAGER = fileExists('pnpm-lock.yaml') ? 'pnpm'
+                          : fileExists('yarn.lock')      ? 'yarn'
+                          : 'npm'
+          def pkg = readJSON file: 'package.json'
+          def deps = (pkg.dependencies ?: [:]) + (pkg.devDependencies ?: [:])
+          env.TEST_FRAMEWORK = deps.containsKey('vitest')     ? 'vitest'
+                             : deps.containsKey('jest')       ? 'jest'
+                             : deps.containsKey('@playwright/test') ? 'playwright'
+                             : 'npm'
+          echo "Framework: ${env.TEST_FRAMEWORK}, PM: ${env.PKG_MANAGER}"
+        }
+      }
+    }
+
+    stage('Install deps') {
+      steps {
+        script {
+          sh env.PKG_MANAGER == 'pnpm' ? 'pnpm install --frozen-lockfile'
+           : env.PKG_MANAGER == 'yarn' ? 'yarn install --frozen-lockfile'
+           : 'npm ci'
+        }
+      }
+    }
+
+    stage('Install Playwright') {
+      when {
+        expression { params.SUITE_ID == 'e2e' || env.TEST_FRAMEWORK == 'playwright' }
+      }
+      steps {
+        sh 'npx playwright install --with-deps chromium'
+      }
+    }
+
+    stage('Build (if required)') {
+      when {
+        expression {
+          def pkg = readJSON file: 'package.json'
+          return (pkg.scripts ?: [:]).containsKey('build')
+        }
+      }
+      steps {
+        script {
+          def run = env.PKG_MANAGER == 'pnpm' ? 'pnpm' : env.PKG_MANAGER == 'yarn' ? 'yarn' : 'npm run'
+          sh "${run} build || true"
+        }
+      }
+    }
+
+    stage('Run tests') {
+      steps {
+        script {
+          def run = env.PKG_MANAGER == 'pnpm' ? 'pnpm' : env.PKG_MANAGER == 'yarn' ? 'yarn' : 'npm run'
+          switch (params.SUITE_ID) {
+            case 'unit':
+              if (env.TEST_FRAMEWORK == 'vitest') {
+                sh "${run} test -- --reporter=junit --outputFile=junit-results.xml --coverage --coverage.reporter=cobertura"
+              } else if (env.TEST_FRAMEWORK == 'jest') {
+                sh "${run} test -- --ci --reporters=jest-junit --coverage"
+              } else {
+                sh "${run} test"
+              }
+              break
+            case 'e2e':
+              sh "npx playwright test --reporter=junit"
+              break
+            default:
+              sh "${run} test:${params.SUITE_ID} || ${run} test"
+          }
+        }
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: '**/junit*.xml,**/TEST-*.xml,**/test-results/**/*.xml'
+          script {
+            if (fileExists('coverage/cobertura-coverage.xml')) {
+              cobertura coberturaReportFile: 'coverage/cobertura-coverage.xml',
+                        onlyStable: false, failNoReports: false,
+                        autoUpdateHealth: false, autoUpdateStability: false
+            }
+          }
+        }
+      }
+    }
+
+    stage('Post status') {
+      steps {
+        script {
+          def sha = params.COMMIT_SHA ?: sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+          def state = currentBuild.currentResult == 'SUCCESS' ? 'success' : 'failure'
+          sh """
+            curl -s -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Content-Type: application/json" \
+              https://api.github.com/repos/Shannon1980/govorentoe-website/statuses/${sha} \
+              -d '{"state":"${state}","context":"jenkins/suite-${params.SUITE_ID}","description":"${state == 'success' ? 'Tests passed' : 'Tests failed'}"}'
+          """
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      cleanWs()
+    }
+  }
+}

@@ -1,0 +1,188 @@
+// Jenkinsfile — Echo-AI
+// Python pytest + optional JS tests.
+// Job naming convention: echo-ai-{suite-id}  (e.g. echo-ai-unit, echo-ai-e2e)
+
+pipeline {
+  agent any
+
+  parameters {
+    string(name: 'SUITE_ID',   defaultValue: 'unit', description: 'Suite ID dispatched by repo-commander')
+    string(name: 'REF',        defaultValue: 'main', description: 'Branch or tag to checkout')
+    string(name: 'COMMIT_SHA', defaultValue: '',      description: 'Exact commit SHA (optional)')
+  }
+
+  environment {
+    GITHUB_TOKEN = credentials('github-pat')
+    PYTHONPATH   = "${WORKSPACE}"
+    // Playwright needs display for headed tests (Xvfb available in the image)
+    DISPLAY      = ':99'
+  }
+
+  options {
+    timeout(time: 30, unit: 'MINUTES')
+    timestamps()
+    buildDiscarder(logRotator(numToKeepStr: '50'))
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        git url: 'https://github.com/Shannon1980/echo-ai.git',
+            credentialsId: 'github-pat',
+            branch: params.REF
+      }
+    }
+
+    stage('Setup Python') {
+      when {
+        expression { fileExists('requirements.txt') || fileExists('pyproject.toml') || fileExists('setup.py') }
+      }
+      steps {
+        sh '''
+          python3 -m venv .venv
+          . .venv/bin/activate
+          pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          elif [ -f pyproject.toml ]; then
+            pip install -e ".[test]" 2>/dev/null || pip install -e .
+          elif [ -f setup.py ]; then
+            pip install -e .
+          fi
+          pip install pytest pytest-cov pytest-html
+        '''
+      }
+    }
+
+    stage('Setup Node.js') {
+      when {
+        expression { fileExists('package.json') }
+      }
+      steps {
+        script {
+          env.PKG_MANAGER = fileExists('pnpm-lock.yaml') ? 'pnpm'
+                          : fileExists('yarn.lock')      ? 'yarn'
+                          : 'npm'
+        }
+        sh '''
+          if [ "$PKG_MANAGER" = "pnpm" ]; then
+            pnpm install --frozen-lockfile
+          elif [ "$PKG_MANAGER" = "yarn" ]; then
+            yarn install --frozen-lockfile
+          else
+            npm ci
+          fi
+        '''
+      }
+    }
+
+    stage('Security Audit') {
+      when {
+        expression { params.SUITE_ID == 'security-deps' }
+      }
+      steps {
+        script {
+          if (fileExists('requirements.txt') || fileExists('pyproject.toml') || fileExists('setup.py')) {
+            sh '''
+              . .venv/bin/activate
+              pip install pip-audit
+              pip-audit --output-format json > pip-audit-report.json || true
+            '''
+          }
+          if (fileExists('package.json')) {
+            sh 'npm audit --audit-level=high --json > npm-audit-report.json || true'
+          }
+        }
+      }
+      post {
+        always {
+          archiveArtifacts artifacts: '*-audit-report.json', allowEmptyArchive: true
+        }
+      }
+    }
+
+    stage('Python tests') {
+      when {
+        expression { (fileExists('requirements.txt') || fileExists('pyproject.toml') || fileExists('setup.py')) && params.SUITE_ID != 'security-deps' }
+      }
+      steps {
+        sh '''
+          . .venv/bin/activate
+          pytest \
+            --junitxml=junit-python.xml \
+            --cov=. \
+            --cov-report=xml:coverage-python.xml \
+            --cov-report=html:coverage-html \
+            -v \
+            || true
+        '''
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: 'junit-python.xml'
+          script {
+            if (fileExists('coverage-python.xml')) {
+              cobertura coberturaReportFile: 'coverage-python.xml',
+                        onlyStable: false,
+                        failNoReports: false,
+                        autoUpdateHealth: false,
+                        autoUpdateStability: false
+            }
+          }
+        }
+      }
+    }
+
+    stage('JS tests') {
+      when {
+        expression { fileExists('package.json') && params.SUITE_ID != 'security-deps' }
+      }
+      steps {
+        script {
+          def pkg = readJSON file: 'package.json'
+          def deps = (pkg.dependencies ?: [:]) + (pkg.devDependencies ?: [:])
+          def framework = deps.containsKey('vitest') ? 'vitest'
+                        : deps.containsKey('jest')   ? 'jest'
+                        : null
+          if (framework) {
+            def run = env.PKG_MANAGER == 'pnpm' ? 'pnpm' : env.PKG_MANAGER == 'yarn' ? 'yarn' : 'npm run'
+            sh "${run} test -- --reporter=junit --outputFile=junit-js.xml || true"
+          } else {
+            echo 'No JS test framework detected, skipping JS tests'
+          }
+        }
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: 'junit-js.xml'
+        }
+      }
+    }
+
+    stage('Post status') {
+      steps {
+        script {
+          def sha = params.COMMIT_SHA ?: sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+          def state = currentBuild.currentResult == 'SUCCESS' ? 'success' : 'failure'
+          sh """
+            curl -s -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Content-Type: application/json" \
+              https://api.github.com/repos/Shannon1980/echo-ai/statuses/${sha} \
+              -d '{"state":"${state}","context":"jenkins/suite-${params.SUITE_ID}","description":"${state == 'success' ? 'Tests passed' : 'Tests failed'}"}'
+          """
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      publishHTML(target: [
+        allowMissing: true, alwaysLinkToLastBuild: true, keepAll: true,
+        reportDir: 'coverage-html', reportFiles: 'index.html', reportName: 'Coverage'
+      ])
+      cleanWs()
+    }
+  }
+}

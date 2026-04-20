@@ -1,0 +1,145 @@
+// Jenkinsfile — repo-commander
+// Full-stack TypeScript/React + Hono app — unit, e2e (Playwright), and lint suites.
+// Job naming convention: repo-commander-{suite-id}
+
+pipeline {
+  agent any
+
+  parameters {
+    string(name: 'SUITE_ID',   defaultValue: 'unit', description: 'Suite ID dispatched by repo-commander')
+    string(name: 'REF',        defaultValue: 'main', description: 'Branch or tag to checkout')
+    string(name: 'COMMIT_SHA', defaultValue: '',      description: 'Exact commit SHA (optional)')
+  }
+
+  environment {
+    GITHUB_TOKEN = credentials('github-pat')
+    CI           = 'true'
+    NODE_ENV     = 'test'
+    // Playwright needs display for headed tests (Xvfb available in the image)
+    DISPLAY      = ':99'
+  }
+
+  options {
+    timeout(time: 30, unit: 'MINUTES')
+    timestamps()
+    buildDiscarder(logRotator(numToKeepStr: '50'))
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        git url: 'https://github.com/Shannon1980/repo-commander.git',
+            credentialsId: 'github-userpass',
+            branch: params.REF
+      }
+    }
+
+    stage('Install deps') {
+      steps {
+        sh 'pnpm install --frozen-lockfile'
+      }
+    }
+
+    stage('Lint') {
+      when {
+        expression { params.SUITE_ID == 'lint' || params.SUITE_ID == 'unit' }
+      }
+      steps {
+        sh 'pnpm run lint'
+      }
+    }
+
+    stage('Type check') {
+      when {
+        expression { params.SUITE_ID == 'lint' || params.SUITE_ID == 'unit' }
+      }
+      steps {
+        sh 'pnpm exec tsc --noEmit'
+      }
+    }
+
+    stage('Install Playwright') {
+      when {
+        expression { params.SUITE_ID == 'e2e' }
+      }
+      steps {
+        sh 'npx playwright install --with-deps chromium'
+      }
+    }
+
+    stage('Run unit tests') {
+      when {
+        expression { params.SUITE_ID == 'unit' }
+      }
+      steps {
+        sh 'pnpm run test -- --reporter=junit --outputFile=reports/junit/results.xml --coverage --coverage.reporter=cobertura'
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: 'reports/junit/results.xml'
+          script {
+            if (fileExists('coverage/cobertura-coverage.xml')) {
+              cobertura coberturaReportFile: 'coverage/cobertura-coverage.xml',
+                        onlyStable: false, failNoReports: false,
+                        autoUpdateHealth: false, autoUpdateStability: false
+            }
+            if (fileExists('coverage')) {
+              publishHTML(target: [
+                allowMissing: true, alwaysLinkToLastBuild: true, keepAll: true,
+                reportDir: 'coverage', reportFiles: 'index.html', reportName: 'Coverage'
+              ])
+            }
+          }
+        }
+      }
+    }
+
+    stage('Run e2e tests') {
+      when {
+        expression { params.SUITE_ID == 'e2e' }
+      }
+      steps {
+        // Start dev server in background, wait for it, run Playwright, then stop it
+        sh '''
+          pnpm run build 2>/dev/null || true
+          npx playwright test --reporter=junit
+        '''
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: '**/test-results/**/*.xml,**/junit*.xml'
+          script {
+            if (fileExists('playwright-report')) {
+              publishHTML(target: [
+                allowMissing: true, alwaysLinkToLastBuild: true, keepAll: true,
+                reportDir: 'playwright-report', reportFiles: 'index.html', reportName: 'Playwright Report'
+              ])
+            }
+          }
+        }
+      }
+    }
+
+    stage('Post status') {
+      steps {
+        script {
+          def sha = params.COMMIT_SHA ?: sh(script: 'git rev-parse HEAD', returnStdout: true).trim()
+          def state = currentBuild.currentResult == 'SUCCESS' ? 'success' : 'failure'
+          sh """
+            curl -s -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Content-Type: application/json" \
+              https://api.github.com/repos/Shannon1980/repo-commander/statuses/${sha} \
+              -d '{"state":"${state}","context":"jenkins/suite-${params.SUITE_ID}","description":"${state == 'success' ? 'Tests passed' : 'Tests failed'}"}'
+          """
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      cleanWs()
+    }
+  }
+}

@@ -1,0 +1,31 @@
+# Railway deployment config for the Jenkins service
+# Deploy this directory as a standalone Railway service.
+# https://docs.railway.app/reference/config-as-code
+
+[build]
+builder = "dockerfile"
+# Paths are relative to repo root — this file lives at the root of shannon1980/jenkins-ci
+dockerfilePath = "Dockerfile"
+dockerContext = "."
+
+[deploy]
+# Railway injects PORT — Jenkins ignores it and always binds to 8080.
+# We expose 8080 directly.
+startCommand = ""
+healthcheckPath = "/login"
+healthcheckTimeout = 120
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 3
+
+# Persistent volume — Jenkins stores jobs, workspace, and build history here.
+# Set this up in the Railway dashboard: Add Volume → mount at /var/jenkins_home
+# volume = { mountPath = "/var/jenkins_home" }
+
+[[deploy.variables]]
+# These are set in the Railway dashboard (not committed here).
+# Uncomment to provide defaults (not recommended for secrets).
+
+# JENKINS_ADMIN_USER     = "admin"
+# JENKINS_ADMIN_PASSWORD = ""   # set in Railway dashboard
+# GITHUB_TOKEN           = ""   # set in Railway dashboard
+# JENKINS_URL            = ""   # set after first deploy (your Railway public URL)

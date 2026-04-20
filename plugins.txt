@@ -1,0 +1,42 @@
+# Jenkins plugins — installed at image build time
+# Pinned to compatible versions for LTS 2.504.x / JDK 17
+# Add new plugins here; rebuild and redeploy the Railway service.
+
+# Core pipeline
+workflow-aggregator:latest
+pipeline-stage-view:latest
+blueocean:latest
+
+# SCM
+git:latest
+github:latest
+github-branch-source:latest
+
+# Credentials
+credentials:latest
+credentials-binding:latest
+plain-credentials:latest
+ssh-credentials:latest
+
+# Test result reporting
+junit:latest
+cobertura:latest
+htmlpublisher:latest
+
+# Build utilities
+build-timeout:latest
+timestamper:latest
+ws-cleanup:latest
+antisamy-markup-formatter:latest
+
+# Notification / webhook
+github-pullrequest:latest
+
+# Configuration as Code (JCasC)
+configuration-as-code:latest
+
+# Matrix auth
+matrix-auth:latest
+
+# Job DSL (used for seed jobs if desired)
+job-dsl:latest
